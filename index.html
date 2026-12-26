@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Shresto Chat</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:"Segoe UI",Roboto,sans-serif;background:#0b1220;color:#eef3fb;height:100dvh;display:flex;justify-content:center}
+.screen{display:none;flex-direction:column;width:100%;max-width:520px;height:100dvh;padding:14px;gap:12px}
+.screen.on{display:flex}
+h1{font-size:1.3rem}h2{font-size:1.05rem}.mu{color:#93a1ba;font-size:.85rem}
+input,button{font:inherit;color:inherit;border:0;border-radius:14px;padding:13px;background:#202c42}
+input{width:100%}button{cursor:pointer;font-weight:600}button:active{transform:scale(.97)}
+.main{background:#ffb224;color:#141d2e}
+.row{display:flex;gap:8px;align-items:center}.row input{flex:1}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.item{background:#141d2e;border-radius:16px;padding:13px;cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.item b{font-size:1rem}
+#msgs{flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:4px}
+.m{max-width:78%;padding:9px 12px;border-radius:16px;background:#202c42;align-self:flex-start;overflow-wrap:anywhere}
+.m.me{background:#ffb224;color:#141d2e;align-self:flex-end}
+.m small{display:block;font-size:.7rem;opacity:.65;text-align:right;margin-top:2px}
+#err{color:#ff7b7b;min-height:20px;font-size:.9rem}
+</style>
+</head>
+<body>
+
+<section class="screen" id="auth">
+  <h1>Shresto Chat</h1>
+  <p class="mu">Sign in to start chatting.</p>
+  <button class="main" id="google">Continue with Google</button>
+  <p class="mu" style="text-align:center">or use email and password</p>
+  <input id="email" type="email" placeholder="Email" autocomplete="username">
+  <input id="pass" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+  <div class="row"><button class="main" id="login" style="flex:1">Sign in</button><button id="signup" style="flex:1">Create account</button></div>
+  <p id="err"></p>
+</section>
+
+<section class="screen" id="setup">
+  <h1>Choose your name</h1>
+  <p class="mu">Other people will find you by this name. You only do this once.</p>
+  <input id="nm" placeholder="Your name" maxlength="30">
+  <button class="main" id="saveName">Save and continue</button>
+  <p id="err2" style="color:#ff7b7b"></p>
+</section>
+
+<section class="screen" id="home">
+  <div class="bar"><div><h2 id="who"></h2><span class="mu">Search a name to start a chat</span></div><button id="out">Sign out</button></div>
+  <input id="q" placeholder="Search by name">
+  <div class="list" id="list"></div>
+</section>
+
+<section class="screen" id="chat">
+  <div class="bar" style="justify-content:flex-start"><button id="back">Back</button><h2 id="peer"></h2></div>
+  <div id="msgs"></div>
+  <form class="row" id="form"><input id="txt" placeholder="Type a message" autocomplete="off"><button class="main">Send</button></form>
+</section>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getFirestore, doc, getDoc, setDoc, collection, query, where, orderBy, limit, onSnapshot, addDoc, getDocs, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+/* Paste your own Firebase web app config here */
+const firebaseConfig = {
+  apiKey: "AIzaSyBnJYnXyew4l2bKEv87ReAh5qdrZX8uPqA",
+  authDomain: "shresto-chat.firebaseapp.com",
+  projectId: "shresto-chat",
+  storageBucket: "shresto-chat.firebasestorage.app",
+  messagingSenderId: "82851902448",
+  appId: "1:82851902448:web:299955c28b85535ef0e335"
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const show = id => document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
+const time = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+if (firebaseConfig.apiKey.startsWith('PASTE')) {
+  show('auth'); $('err').textContent = 'Paste your Firebase config in index.html first.';
+  throw new Error('Firebase config missing');
+}
+const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app);
+let me = null, authUser = null, stopRecent = null, stopMsgs = null;
+
+/* Sign in */
+const fail = e => $('err').textContent = (e.code || e.message).replace('auth/', '').replace(/-/g, ' ');
+$('google').onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(fail);
+$('login').onclick = () => signInWithEmailAndPassword(auth, $('email').value.trim(), $('pass').value).catch(fail);
+$('signup').onclick = () => createUserWithEmailAndPassword(auth, $('email').value.trim(), $('pass').value).catch(fail);
+$('out').onclick = () => { stopRecent?.(); signOut(auth) };
+
+/* The login is remembered by Firebase; the name is saved once in the database */
+onAuthStateChanged(auth, async u => {
+  if (!u) { me = null; return show('auth') }
+  authUser = u;
+  const s = await getDoc(doc(db, 'users', u.uid));
+  if (!s.exists() || !s.data().name) return show('setup');
+  me = { uid: u.uid, name: s.data().name };
+  enterHome();
+});
+$('saveName').onclick = async () => {
+  const name = $('nm').value.trim();
+  if (name.length < 2) return $('err2').textContent = 'Please enter at least 2 characters.';
+  try {
+    await setDoc(doc(db, 'users', authUser.uid), { name, nameLower: name.toLowerCase() });
+    me = { uid: authUser.uid, name }; enterHome();
+  } catch (e) { $('err2').textContent = e.code }
+};
+
+/* Home: recent chats and name search */
+function enterHome() {
+  $('who').textContent = me.name; $('q').value = ''; show('home');
+  stopRecent?.();
+  stopRecent = onSnapshot(query(collection(db, 'chats'), where('members', 'array-contains', me.uid)), snap => {
+    const chats = snap.docs.map(d => d.data()).filter(c => c.lastMsg)
+      .sort((a, b) => (b.lastT?.toMillis?.() || Date.now()) - (a.lastT?.toMillis?.() || Date.now()));
+    if ($('q').value.trim()) return;
+    $('list').innerHTML = chats.length ? chats.map(c => {
+      const other = c.members.find(x => x !== me.uid);
+      return `<div class="item" data-uid="${other}" data-name="${esc(c.names[other])}"><b>${esc(c.names[other])}</b><span class="mu">${esc(c.lastMsg)}</span></div>`;
+    }).join('') : '<p class="mu">No chats yet. Search a name above.</p>';
+  });
+}
+let timer;
+$('q').oninput = () => {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    const t = $('q').value.trim().toLowerCase();
+    if (!t) return enterHome();
+    const snap = await getDocs(query(collection(db, 'users'), where('nameLower', '>=', t), where('nameLower', '<=', t + '\uf8ff'), limit(20)));
+    const found = snap.docs.filter(d => d.id !== me.uid);
+    $('list').innerHTML = found.length ? found.map(d =>
+      `<div class="item" data-uid="${d.id}" data-name="${esc(d.data().name)}"><b>${esc(d.data().name)}</b></div>`).join('')
+      : '<p class="mu">No one found with that name.</p>';
+  }, 300);
+};
+$('list').onclick = e => { const i = e.target.closest('.item'); if (i) openChat(i.dataset.uid, i.dataset.name) };
+
+/* Chat */
+let chatRef = null, peerId = null;
+async function openChat(uid, name) {
+  peerId = uid; $('peer').textContent = name; $('msgs').innerHTML = ''; show('chat');
+  chatRef = doc(db, 'chats', [me.uid, uid].sort().join('_'));
+  await setDoc(chatRef, { members: [me.uid, uid], names: { [me.uid]: me.name, [uid]: name } }, { merge: true });
+  stopMsgs?.();
+  stopMsgs = onSnapshot(query(collection(chatRef, 'messages'), orderBy('t')), snap => {
+    $('msgs').innerHTML = snap.docs.map(d => {
+      const m = d.data({ serverTimestamps: 'estimate' });
+      return `<div class="m ${m.from === me.uid ? 'me' : ''}">${esc(m.text)}<small>${m.t ? time(m.t.toDate()) : ''}</small></div>`;
+    }).join('');
+    $('msgs').scrollTop = 1e9;
+  });
+}
+$('back').onclick = () => { stopMsgs?.(); enterHome() };
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('txt').value.trim();
+  if (!text) return;
+  $('txt').value = '';
+  await addDoc(collection(chatRef, 'messages'), { from: me.uid, text, t: serverTimestamp() });
+  await setDoc(chatRef, { lastMsg: text.slice(0, 60), lastT: serverTimestamp() }, { merge: true });
+};
+</script>
+</body>
+</html>
